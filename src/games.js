@@ -34,14 +34,43 @@ function assetUrl(activity) {
   return null;
 }
 
+// Many games (e.g. Fortnite) restart their own timer whenever their status changes, lobby → match
+// and so on. So the start of each game session is kept here: the earliest start seen while the
+// game stays in the status. A game only counts as ended after being gone for a while, so a short
+// gap (bot reconnect, game restart) doesn't reset the time either.
+const SESSION_GRACE_MS = 3 * 60_000;
+const sessions = new Map(); // game name → { start, goneSince }
+
+function sessionStart(name, reported, now) {
+  const session = sessions.get(name);
+  const start = reported ?? now;
+  if (!session) {
+    sessions.set(name, { start, goneSince: null });
+    return start;
+  }
+  session.start = Math.min(session.start, start);
+  session.goneSince = null;
+  return session.start;
+}
+
+function forgetEnded(playing, now) {
+  for (const [name, session] of sessions) {
+    // Gone for longer than the grace time: a new start is a new session, even if it's back now.
+    if (session.goneSince && now - session.goneSince > SESSION_GRACE_MS) sessions.delete(name);
+    else if (!playing.has(name)) session.goneSince ??= now;
+  }
+}
+
 // ignoreAppId: our own music activity, so it never shows up as a "game".
 export async function extractGames(activities, ignoreAppId) {
   const games = activities.filter((a) => a.type === PLAYING && a.name && a.application_id !== ignoreAppId);
+  const now = Date.now();
+  forgetEnded(new Set(games.map((a) => a.name)), now);
   return Promise.all(games.map(async (a) => ({
     name: a.name,
     details: a.details ?? null,
     state: a.state ?? null,
-    start: a.timestamps?.start ?? a.created_at ?? null,
+    start: sessionStart(a.name, a.timestamps?.start ?? a.created_at ?? null, now),
     icon: (a.application_id && (await appIcon(a.application_id))) || assetUrl(a),
   })));
 }
