@@ -1,11 +1,12 @@
-// discord-presence: shows the song playing on Last.fm as "Listening to …" in the Discord status, and
-// sends the games from the Discord status to mikubeam.de for its "right now" box.
+// discord-presence: shows the song playing right now (as the scrobbler apps report it to mikubeam.de)
+// as "Listening to …" in the Discord status, and sends the games from the Discord status to
+// mikubeam.de for its "right now" box.
 
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import { DiscordIpc } from "./discord-ipc.js";
 import { Gateway } from "./gateway.js";
-import { nowPlaying } from "./lastfm.js";
+import { nowPlaying } from "./music.js";
 import { extractGames, listensToSpotify } from "./games.js";
 
 const MUSIC_POLL_MS = 10_000;
@@ -49,7 +50,7 @@ if (!(await singleInstance())) {
 }
 
 const clientId = String(config.discord?.clientId ?? "").trim();
-const musicEnabled = Boolean(clientId && config.lastfm?.user && config.lastfm?.apiKey);
+const musicEnabled = Boolean(clientId && config.site?.url && config.site?.token);
 const siteEnabled = Boolean(config.discord?.botToken && config.discord?.userId && config.site?.url && config.site?.token);
 if (!musicEnabled && !siteEnabled) {
   console.error("Nothing to do: fill in config.json (see README.md).");
@@ -68,15 +69,17 @@ const field = (s) => {
   if (t.length < 2) return `${t} `;
   return t.length > 128 ? `${t.slice(0, 127)}…` : t;
 };
-// Links and pictures over Discord's length limits are left out (Japanese titles make Last.fm
-// links long, since every character becomes %XX%XX%XX).
+// Links and pictures over Discord's length limits are left out (Japanese titles make YouTube
+// search links long, since every character becomes %XX%XX%XX).
 const limit = (url, max) => (url && url.length <= max ? url : undefined);
 
 const sameText = (a, b) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 
 function musicActivity(track, startedAt) {
   const end = track.duration ? startedAt + track.duration : null;
-  const artistUrl = track.url?.includes("/_/") ? track.url.split("/_/")[0] : undefined;
+  // The song links to its YouTube (Music) video or a YouTube search; the artist to a search for them.
+  const artistUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(track.artist)}`;
+  const buttonLabel = track.url?.startsWith("https://music.youtube.com/") ? "Listen on YouTube Music" : "Listen on YouTube";
   const cover = limit(track.cover, 256);
   const buttonUrl = limit(track.url, 512);
   return {
@@ -90,27 +93,35 @@ function musicActivity(track, startedAt) {
     timestamps: end && Date.now() < end ? { start: startedAt, end } : { start: startedAt },
     // The album is shown as a third line; for singles it only repeats the title, so leave it out.
     assets: cover ? { large_image: cover, large_text: sameText(track.album, track.name) ? undefined : field(track.album) } : undefined,
-    buttons: buttonUrl ? [{ label: "View on Last.fm", url: buttonUrl }] : undefined,
+    buttons: buttonUrl ? [{ label: buttonLabel, url: buttonUrl }] : undefined,
     instance: false,
   };
 }
 
 let current = null; // { key, startedAt, track }
+
+// When the song started: the website's time (when the scrobbler reported it), unless it is
+// implausible; then the moment this program first saw it.
+function startTime(track) {
+  const t = track.startedAt;
+  return t && t <= Date.now() + 60_000 && t > Date.now() - 6 * 60 * 60 * 1000 ? Math.min(t, Date.now()) : Date.now();
+}
 let sent = "null";
 let polling = false;
 
 async function updateMusic() {
-  if (polling) return; // A slow Last.fm answer must not overlap with the next poll.
+  if (polling) return; // A slow website answer must not overlap with the next poll.
   polling = true;
   try {
-    const track = await nowPlaying(config.lastfm.user, config.lastfm.apiKey, config.site);
-    const key = track ? `${track.artist}|${track.name}` : null;
+    const track = await nowPlaying(config.site);
+    // The start time is part of the key, so a song on repeat starts its progress bar anew.
+    const key = track ? `${track.artist}|${track.name}|${track.startedAt ?? ""}` : null;
     if (key !== (current?.key ?? null)) {
-      current = track ? { key, startedAt: Date.now(), track } : null;
+      current = track ? { key, startedAt: startTime(track), track } : null;
       log(track ? `Now playing: ${track.artist} – ${track.name}` : "Music stopped");
     }
   } catch (err) {
-    log(`Last.fm: ${err.message}`); // Keep the last state; the next poll tries again.
+    log(`Music: ${err.message}`); // Keep the last state; the next poll tries again.
   }
   const activity = current && !spotify ? musicActivity(current.track, current.startedAt) : null;
   const json = JSON.stringify(activity);
@@ -181,7 +192,7 @@ if (ipc) {
   updateMusic();
   setInterval(updateMusic, MUSIC_POLL_MS);
 } else {
-  log("Music status off (discord.clientId or lastfm.* missing in config.json)");
+  log("Music status off (discord.clientId or site.* missing in config.json)");
 }
 
 if (gateway) {

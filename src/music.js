@@ -1,28 +1,9 @@
-// Current song from Last.fm (the same source as the "right now" box on mikubeam.de), plus its
-// length and album art for the Discord activity. Album art comes from the same search as on the
-// website (Last.fm, iTunes, Deezer, YouTube – see siteCover); only if the website can't be reached,
-// a smaller search here (Last.fm, iTunes) steps in.
-
-const API = "https://ws.audioscrobbler.com/2.0/";
-const HEADERS = { "user-agent": "discord-presence" };
-// Last.fm's grey star placeholder, used when it has no real artwork.
-const PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f";
+// Current song from mikubeam.de (GET /api/now-playing – the same source as the "right now" box,
+// fed by the scrobbler apps), plus its length and album art for the Discord activity. Album art
+// comes from the website's search (iTunes, Deezer, YouTube – see siteCover); only if that fails,
+// a smaller search here (iTunes) steps in.
 
 const infoCache = new Map(); // "artist|name" → { duration, cover }
-
-async function call(params, apiKey) {
-  const query = new URLSearchParams({ ...params, api_key: apiKey, format: "json" });
-  const res = await fetch(`${API}?${query}`, { headers: HEADERS, signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) throw new Error(`Last.fm: HTTP ${res.status}`);
-  return res.json();
-}
-
-function image(images) {
-  const url = ["extralarge", "large", "medium"]
-    .map((size) => images?.find((i) => i.size === size)?.["#text"])
-    .find(Boolean);
-  return url && !url.includes(PLACEHOLDER) ? url : null;
-}
 
 async function itunesCover(artist, name) {
   try {
@@ -35,8 +16,8 @@ async function itunesCover(artist, name) {
   }
 }
 
-// Song length (ms) from iTunes and Deezer for songs Last.fm has no length for. Only taken when the
-// result is clearly the same song: same title (ignoring case, punctuation and "(feat. …)"-style
+// Song length (ms) from iTunes and Deezer for songs the scrobbler sent without one. Only taken when
+// the result is clearly the same song: same title (ignoring case, punctuation and "(feat. …)"-style
 // additions) and an artist that matches one of the song's artists. 0 = not found.
 const normalize = (s) => String(s ?? "")
   .normalize("NFKC")
@@ -71,17 +52,17 @@ async function searchDuration(artist, name) {
   return a || b;
 }
 
+const siteFetch = (site, path, params) => {
+  const url = new URL(path, site.url);
+  if (params) url.search = new URLSearchParams(params);
+  return fetch(url, { headers: { authorization: `Bearer ${site.token}` }, signal: AbortSignal.timeout(10_000) });
+};
+
 // The website's cover search (GET /api/cover). Returns the URL, null for "nothing found" or
-// undefined when the website can't be asked (not configured, offline, error).
+// undefined when the website can't be asked (offline, error).
 async function siteCover(site, artist, name) {
-  if (!site?.url || !site?.token) return undefined;
   try {
-    const url = new URL("/api/cover", site.url);
-    url.search = new URLSearchParams({ artist, track: name });
-    const res = await fetch(url, {
-      headers: { authorization: `Bearer ${site.token}` },
-      signal: AbortSignal.timeout(10_000),
-    });
+    const res = await siteFetch(site, "/api/cover", { artist, track: name });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const { url: cover } = await res.json();
     return typeof cover === "string" && cover.startsWith("https://") ? cover : null;
@@ -90,41 +71,38 @@ async function siteCover(site, artist, name) {
   }
 }
 
-// Length (ms, 0 = unknown) and a cover for songs Last.fm lists without one. Cached per song.
-async function trackInfo(artist, name, cover, apiKey, site) {
+// Length (ms, 0 = unknown) and cover, looked up once per song.
+async function trackInfo(artist, name, duration, site) {
   const key = `${artist}|${name}`.toLowerCase();
   if (infoCache.has(key)) return infoCache.get(key);
-  // Length from Last.fm and the website's cover search at the same time.
-  const [data, fromSite] = await Promise.all([
-    call({ method: "track.getInfo", artist, track: name, autocorrect: "1" }, apiKey).catch(() => null),
-    cover ? null : siteCover(site, artist, name),
+  const [fromSite, searched] = await Promise.all([
+    siteCover(site, artist, name),
+    duration ? duration : searchDuration(artist, name),
   ]);
-  const duration = Number(data?.track?.duration) || (await searchDuration(artist, name));
-  cover ||= fromSite;
-  if (cover === undefined) {
-    // Website not reachable: own, smaller search.
-    cover = image(data?.track?.album?.image) || (await itunesCover(artist, name));
-  }
-  const info = { duration, cover: cover || null };
+  // Website search failed: own, smaller search.
+  const cover = fromSite === undefined ? await itunesCover(artist, name) : fromSite;
+  const info = { duration: searched, cover: cover || null };
   if (infoCache.size > 500) infoCache.clear();
   // After a website error, ask again the next time the song comes up.
-  if (fromSite !== undefined || !site?.token) infoCache.set(key, info);
+  if (fromSite !== undefined) infoCache.set(key, info);
   return info;
 }
 
-// The song playing right now, or null. site = { url, token } for the website's cover search.
-export async function nowPlaying(user, apiKey, site) {
-  const data = await call({ method: "user.getrecenttracks", user, limit: "1" }, apiKey);
-  const track = data.recenttracks?.track?.[0];
-  if (track?.["@attr"]?.nowplaying !== "true") return null;
-  const artist = track.artist?.["#text"] ?? "";
-  const info = await trackInfo(artist, track.name, image(track.image), apiKey, site);
+// The song playing right now, or null. site = { url, token }. Throws if the website can't be
+// reached, so the caller keeps the last state.
+export async function nowPlaying(site) {
+  const res = await siteFetch(site, "/api/now-playing");
+  if (!res.ok) throw new Error(`HTTP ${res.status}${res.status === 404 ? " (site.token does not match PRESENCE_TOKEN?)" : ""}`);
+  const track = (await res.json()).track;
+  if (!track?.playing || !track.name || !track.artist) return null;
+  const info = await trackInfo(track.artist, track.name, Number(track.duration) || 0, site);
   return {
     name: track.name,
-    artist,
-    album: track.album?.["#text"] || null,
+    artist: track.artist,
+    album: track.album || null,
     url: track.url,
     cover: info.cover,
     duration: info.duration,
+    startedAt: Number(track.startedAt) || null,
   };
 }
