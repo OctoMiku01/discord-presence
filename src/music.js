@@ -1,7 +1,7 @@
 // Current song from mikubeam.de (GET /api/now-playing – the same source as the "right now" box,
 // fed by the scrobbler apps), plus its length and album art for the Discord activity. Album art
 // comes from the website's search (iTunes, Deezer, YouTube – see siteCover); only if that fails,
-// a smaller search here (iTunes) steps in.
+// a smaller search here (iTunes) steps in, and the website is told what it found (reportCover).
 
 const infoCache = new Map(); // "artist|name" → { duration, cover }
 
@@ -71,20 +71,41 @@ async function siteCover(site, artist, name) {
   }
 }
 
+// Tells the website about a cover found here (POST /api/cover), so its page shows it too: iTunes
+// often throttles the website's own search (HTTP 403/429 from Cloudflare's shared addresses), but
+// not this computer. Fire and forget – the Discord status doesn't wait for it.
+function reportCover(site, artist, name, url) {
+  fetch(new URL("/api/cover", site.url), {
+    method: "POST",
+    headers: { authorization: `Bearer ${site.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ artist, track: name, url }),
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => {});
+}
+
+// After a failed search, the song is asked about again after this long, not on every update.
+const RETRY_MS = 5 * 60_000;
+
 // Length (ms, 0 = unknown) and cover, looked up once per song.
 async function trackInfo(artist, name, duration, site) {
   const key = `${artist}|${name}`.toLowerCase();
-  if (infoCache.has(key)) return infoCache.get(key);
+  const known = infoCache.get(key);
+  if (known && !(known.retryAt <= Date.now())) return known;
   const [fromSite, searched] = await Promise.all([
     siteCover(site, artist, name),
     duration ? duration : searchDuration(artist, name),
   ]);
-  // Website search failed: own, smaller search.
-  const cover = fromSite === undefined ? await itunesCover(artist, name) : fromSite;
+  // Website search failed: own, smaller search – and the website gets what it finds.
+  let cover = fromSite;
+  if (fromSite === undefined) {
+    cover = await itunesCover(artist, name);
+    if (cover) reportCover(site, artist, name, cover);
+  }
   const info = { duration: searched, cover: cover || null };
+  // Nothing found because of an error: try again in a few minutes.
+  if (fromSite === undefined && !cover) info.retryAt = Date.now() + RETRY_MS;
   if (infoCache.size > 500) infoCache.clear();
-  // After a website error, ask again the next time the song comes up.
-  if (fromSite !== undefined) infoCache.set(key, info);
+  infoCache.set(key, info);
   return info;
 }
 
