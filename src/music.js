@@ -5,11 +5,16 @@
 
 const infoCache = new Map(); // "artist|name" → { duration, cover }
 
+// Album art from iTunes, only from a result that is the song: same title and artist, checked like
+// the song length below (sameSong). The best match for the words can be another song – "Tak
+// ミラーミラー (mit Hatsune Miku & Kasane Teto)" gave Satsuki's "Mesmerizer", and Tak's "PPPP".
+// Same rule as the website's search (covers.js there).
 async function itunesCover(artist, name) {
   try {
-    const params = new URLSearchParams({ term: `${artist} ${name}`, entity: "song", limit: "1", country: "JP" });
+    const params = new URLSearchParams({ term: `${artist} ${name}`, entity: "song", limit: "10", country: "JP" });
     const res = await fetch(`https://itunes.apple.com/search?${params}`, { signal: AbortSignal.timeout(5_000) });
-    const art = res.ok ? (await res.json()).results?.[0]?.artworkUrl100 : null;
+    const results = res.ok ? (await res.json()).results ?? [] : [];
+    const art = results.find((r) => sameSong(artist, name, r.artistName, r.trackName))?.artworkUrl100;
     return art ? art.replace(/\/100x100bb\./, "/512x512bb.") : null;
   } catch {
     return null;
@@ -24,7 +29,7 @@ const normalize = (s) => String(s ?? "")
   .toLowerCase()
   .replace(/[(\[（【].*?[)\]）】]/g, "") // (feat. …), [Remastered], 【MV】
   .replace(/[^\p{L}\p{N}]+/gu, "");
-const artistParts = (artist) => String(artist).split(/\s*(?:&|,|、|×|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+const artistParts = (artist) => String(artist).split(/\s*(?:&|,|、|\/|×|\bx\b|\bfeat\.?|\bft\.?|\bwith\b|\bmit\b)\s*/i)
   .map(normalize).filter(Boolean);
 
 // Other versions of a song have a different length; only accept them if the song itself is one.
