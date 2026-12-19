@@ -4,8 +4,9 @@
 
 import { siteFetch } from "./music.js";
 
-// { title, channel, start, thumb } or null when nothing is watched (music videos the website already
-// counts as the current song are left out there).
+// { title, channel, start, thumb, position, duration, paused } or null when nothing is watched
+// (music videos the website already counts as the current song are left out there). position is
+// where the video is right now (ms), duration its length; both null when unknown (live streams).
 export async function nowWatching(site) {
   const res = await siteFetch(site, "/api/watching-now");
   if (!res.ok) throw new Error(`HTTP ${res.status}${res.status === 404 ? " (site.token does not match PRESENCE_TOKEN, or the website is older)" : ""}`);
@@ -16,6 +17,9 @@ export async function nowWatching(site) {
     channel: item.channel || null,
     start: Number(item.start) || null,
     thumb: typeof item.thumb === "string" && item.thumb.startsWith("https://") ? item.thumb : null,
+    position: Number.isFinite(item.position) ? item.position : null,
+    duration: Number(item.duration) > 0 ? Number(item.duration) : null,
+    paused: item.paused === true,
   };
 }
 
@@ -27,14 +31,26 @@ const field = (s) => {
   return t.length > 128 ? `${t.slice(0, 127)}…` : t;
 };
 
-export function watchingActivity(video) {
-  const start = video.start && video.start <= Date.now() + 60_000 ? Math.min(video.start, Date.now()) : Date.now();
+// The progress bar: where the video started had it played without a break (now − position) and
+// where it ends. previous: the timestamps sent last time; small differences (the website's answer
+// takes a moment) keep them, so the bar doesn't twitch with every poll.
+function progress(video, previous) {
+  if (video.position == null || !video.duration) return null;
+  const start = Date.now() - video.position;
+  if (previous?.end && Math.abs(previous.start - start) < 3_000 && previous.end - previous.start === video.duration) return previous;
+  return { start, end: start + video.duration };
+}
+
+export function watchingActivity(video, previous) {
+  const since = video.start && video.start <= Date.now() + 60_000 ? Math.min(video.start, Date.now()) : Date.now();
+  // Paused: no time at all (Discord can't show a stopped bar), and the line says so.
+  const timestamps = video.paused ? undefined : progress(video, previous) ?? { start: since };
   return {
     type: 3, // "Watching"
     status_display_type: 2, // Member list shows the video title instead of the app name.
     details: field(video.title),
-    state: field(video.channel),
-    timestamps: { start },
+    state: field(video.paused ? `Paused${video.channel ? ` · ${video.channel}` : ""}` : video.channel),
+    timestamps,
     assets: video.thumb && video.thumb.length <= 256 ? { large_image: video.thumb } : undefined,
     instance: false,
   };

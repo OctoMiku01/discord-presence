@@ -155,7 +155,7 @@ async function updateWatching() {
       watchingKey = key;
       log(video ? `Watching: ${video.title}${video.channel ? ` (${video.channel})` : ""}` : "Video stopped");
     }
-    const activity = video ? watchingActivity(video) : null;
+    const activity = video ? watchingActivity(video, JSON.parse(watchingSent)?.timestamps) : null;
     const json = JSON.stringify(activity);
     if (json !== watchingSent) {
       watchingSent = json;
