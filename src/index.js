@@ -1,6 +1,7 @@
 // discord-presence: shows the song playing right now (as the scrobbler apps report it to mikubeam.de)
-// as "Listening to …" in the Discord status, and sends the games from the Discord status to
-// mikubeam.de for its "right now" box.
+// as "Listening to …" and the video being watched (pc-presence / phone-presence) as "Watching …" in
+// the Discord status, and sends the games from the Discord status to mikubeam.de for its "right
+// now" box.
 
 import { readFileSync } from "node:fs";
 import net from "node:net";
@@ -8,8 +9,10 @@ import { DiscordIpc } from "./discord-ipc.js";
 import { Gateway } from "./gateway.js";
 import { nowPlaying } from "./music.js";
 import { extractGames, listensToSpotify } from "./games.js";
+import { nowWatching, watchingActivity } from "./watching.js";
 
 const MUSIC_POLL_MS = 10_000;
+const WATCHING_POLL_MS = 15_000;
 const SITE_HEARTBEAT_MS = 60_000; // The site forgets the games 3 minutes after the last update.
 
 const log = (msg) => console.log(`[${new Date().toLocaleTimeString("de-DE")}] ${msg}`);
@@ -51,8 +54,11 @@ if (!(await singleInstance())) {
 
 const clientId = String(config.discord?.clientId ?? "").trim();
 const musicEnabled = Boolean(clientId && config.site?.url && config.site?.token);
+// "Watching …" needs a second Discord app: one app shows one activity.
+const watchingClientId = String(config.discord?.watchingClientId ?? "").trim();
+const watchingEnabled = Boolean(watchingClientId && config.site?.url && config.site?.token);
 const siteEnabled = Boolean(config.discord?.botToken && config.discord?.userId && config.site?.url && config.site?.token);
-if (!musicEnabled && !siteEnabled) {
+if (!musicEnabled && !siteEnabled && !watchingEnabled) {
   console.error("Nothing to do: fill in config.json (see README.md).");
   process.exit(1);
 }
@@ -132,6 +138,36 @@ async function updateMusic() {
   polling = false;
 }
 
+// ---------- Video → Discord status ----------
+
+const watchIpc = watchingEnabled ? new DiscordIpc(watchingClientId, log) : null;
+let watchingKey = null;
+let watchingSent = "null";
+let watchingPolling = false;
+
+async function updateWatching() {
+  if (watchingPolling) return;
+  watchingPolling = true;
+  try {
+    const video = await nowWatching(config.site);
+    const key = video ? `${video.title}|${video.channel ?? ""}` : null;
+    if (key !== watchingKey) {
+      watchingKey = key;
+      log(video ? `Watching: ${video.title}${video.channel ? ` (${video.channel})` : ""}` : "Video stopped");
+    }
+    const activity = video ? watchingActivity(video) : null;
+    const json = JSON.stringify(activity);
+    if (json !== watchingSent) {
+      watchingSent = json;
+      await watchIpc.setActivity(activity);
+    }
+  } catch (err) {
+    log(`Watching: ${err.message}`); // Keep the last state; the next poll tries again.
+  } finally {
+    watchingPolling = false;
+  }
+}
+
 // ---------- Discord status → mikubeam.de ----------
 
 let presence = null; // { status, games }
@@ -195,6 +231,14 @@ if (ipc) {
   log("Music status off (discord.clientId or site.* missing in config.json)");
 }
 
+if (watchIpc) {
+  watchIpc.start();
+  updateWatching();
+  setInterval(updateWatching, WATCHING_POLL_MS);
+} else {
+  log("Watching status off (discord.watchingClientId missing in config.json)");
+}
+
 if (gateway) {
   gateway.start();
   // Repeat the state every minute so the site knows the program is still running.
@@ -214,6 +258,7 @@ async function shutdown(done) {
   gateway?.stop();
   await Promise.allSettled([
     ipc?.stop(),
+    watchIpc?.stop(),
     siteEnabled ? pushToSite({ status: "offline", games: [] }) : null,
   ]);
   if (typeof done === "function") done();

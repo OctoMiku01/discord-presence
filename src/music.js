@@ -57,7 +57,7 @@ async function searchDuration(artist, name) {
   return a || b;
 }
 
-const siteFetch = (site, path, params) => {
+export const siteFetch = (site, path, params) => {
   const url = new URL(path, site.url);
   if (params) url.search = new URLSearchParams(params);
   return fetch(url, { headers: { authorization: `Bearer ${site.token}` }, signal: AbortSignal.timeout(10_000) });

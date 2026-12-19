@@ -1,6 +1,7 @@
 {
   "discord": {
     "clientId": "",
+    "watchingClientId": "",
     "botToken": "",
     "userId": ""
   },
