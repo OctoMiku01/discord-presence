@@ -1,3 +1,8 @@
 config.json
 node_modules/
 *.log
+out/
+bin/
+obj/
+*.new
+discord-presence-update.cmd
