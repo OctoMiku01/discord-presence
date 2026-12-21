@@ -19,6 +19,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
     private const int MusicPollSeconds = 10;
     private const int WatchingPollSeconds = 15;
     private const int SiteHeartbeatSeconds = 60;
+    private const int LeaderHeartbeatSeconds = 45;
     private static readonly TimeSpan SessionGrace = TimeSpan.FromMinutes(3);
 
     private sealed class GameSession
@@ -61,6 +62,8 @@ public sealed partial class PresenceEngine : IAsyncDisposable
     private DateTimeOffset nextMusicPoll = DateTimeOffset.MinValue;
     private DateTimeOffset nextWatchPoll = DateTimeOffset.MinValue;
     private DateTimeOffset nextHeartbeat = DateTimeOffset.MinValue;
+    private DateTimeOffset nextLeaderHeartbeat = DateTimeOffset.MinValue;
+    private bool leaderClaimed;
     private bool stopped;
 
     public TrackInfo? CurrentTrack { get; private set; }
@@ -95,6 +98,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
     {
         nextMusicPoll = DateTimeOffset.MinValue;
         nextWatchPoll = DateTimeOffset.MinValue;
+        nextLeaderHeartbeat = DateTimeOffset.MinValue;
         if (pokeSignal.CurrentCount == 0)
             pokeSignal.Release();
     }
@@ -116,6 +120,31 @@ public sealed partial class PresenceEngine : IAsyncDisposable
 
             var now = DateTimeOffset.Now;
             bool active = config.ActiveSharing;
+
+            // Leader lease heartbeat (lets pc-presence / phone-presence know discord-presence is alive).
+            bool wantLeader = active && config.SiteToken.Length > 0
+                && (config.MusicConfigured || config.WatchingConfigured || config.GamesConfigured);
+            if (wantLeader)
+            {
+                if (now >= nextLeaderHeartbeat)
+                {
+                    nextLeaderHeartbeat = now.AddSeconds(LeaderHeartbeatSeconds);
+                    try
+                    {
+                        await SiteClient.ReportLeaderAsync(config.SiteUrl, config.SiteToken, "primary", true, ct).ConfigureAwait(false);
+                        leaderClaimed = true;
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch (Exception) { }
+                }
+            }
+            else if (leaderClaimed && config.SiteToken.Length > 0)
+            {
+                leaderClaimed = false;
+                try { await SiteClient.ReportLeaderAsync(config.SiteUrl, config.SiteToken, "primary", false, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+                catch (Exception) { }
+            }
 
             // Music polling
             if (active && config.Enabled.Music && config.MusicConfigured)
@@ -184,6 +213,11 @@ public sealed partial class PresenceEngine : IAsyncDisposable
         if (musicIpc != null) tasks.Add(musicIpc.StopAsync());
         if (watchIpc != null) tasks.Add(watchIpc.StopAsync());
         if (gateway != null) tasks.Add(gateway.StopAsync());
+        if (config.SiteToken.Length > 0 && leaderClaimed)
+        {
+            leaderClaimed = false;
+            tasks.Add(SiteClient.ReportLeaderAsync(config.SiteUrl, config.SiteToken, "primary", false));
+        }
         if (config.GamesConfigured && config.SiteToken.Length > 0)
             tasks.Add(SiteClient.PushPresenceAsync(config.SiteUrl, config.SiteToken, "offline", Array.Empty<GameInfo>()));
 

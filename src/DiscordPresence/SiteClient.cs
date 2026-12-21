@@ -302,6 +302,24 @@ public static partial class SiteClient
         }
     }
 
+    /// <summary>Reports this instance's leader lease heartbeat or release (best-effort).</summary>
+    public static async Task ReportLeaderAsync(string siteUrl, string token, string role, bool active, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(siteUrl) || string.IsNullOrWhiteSpace(token)) return;
+        var payload = new JsonObject
+        {
+            ["role"] = role,
+            ["active"] = active,
+        };
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{siteUrl.TrimEnd('/')}/api/discord-leader");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        req.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+        using var res = await Http.SendAsync(req, ct).ConfigureAwait(false);
+        // Ignore 404/405 silently on older workers without /api/discord-leader.
+        if (!res.IsSuccessStatusCode && (int)res.StatusCode is not (404 or 405))
+            throw new SiteException($"leader HTTP {(int)res.StatusCode}");
+    }
+
     public static async Task<string?> FetchDiscordAppIconAsync(string appId, CancellationToken ct = default)
     {
         if (AppIconCache.TryGetValue(appId, out string? cached)) return cached;
