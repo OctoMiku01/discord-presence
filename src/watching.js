@@ -4,7 +4,7 @@
 
 import { siteFetch } from "./music.js";
 
-// { title, channel, start, thumb, position, duration, paused } or null when nothing is watched
+// { title, channel, start, thumb, position, duration, paused, device } or null when nothing is watched
 // (music videos the website already counts as the current song are left out there). position is
 // where the video is right now (ms), duration its length; both null when unknown (live streams).
 export async function nowWatching(site) {
@@ -20,6 +20,7 @@ export async function nowWatching(site) {
     position: Number.isFinite(item.position) ? item.position : null,
     duration: Number(item.duration) > 0 ? Number(item.duration) : null,
     paused: item.paused === true,
+    device: item.device === "pc" || item.device === "phone" ? item.device : null,
   };
 }
 
@@ -45,13 +46,20 @@ export function watchingActivity(video, previous) {
   const since = video.start && video.start <= Date.now() + 60_000 ? Math.min(video.start, Date.now()) : Date.now();
   // Paused: no time at all (Discord can't show a stopped bar), and the line says so.
   const timestamps = video.paused ? undefined : progress(video, previous) ?? { start: since };
+  const assets = {};
+  if (video.thumb && video.thumb.length <= 256) assets.large_image = video.thumb;
+  // Device badge (assets "pc" / "phone" uploaded in the Discord Developer Portal for MikuVideo).
+  if (video.device === "pc" || video.device === "phone") {
+    assets.small_image = video.device;
+    assets.small_text = video.device === "phone" ? "Phone" : "PC";
+  }
   return {
     type: 3, // "Watching"
     status_display_type: 2, // Member list shows the video title instead of the app name.
     details: field(video.title),
     state: field(video.paused ? `Paused${video.channel ? ` · ${video.channel}` : ""}` : video.channel),
     timestamps,
-    assets: video.thumb && video.thumb.length <= 256 ? { large_image: video.thumb } : undefined,
+    assets: Object.keys(assets).length ? assets : undefined,
     instance: false,
   };
 }
