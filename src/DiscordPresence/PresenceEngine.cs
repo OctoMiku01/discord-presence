@@ -134,7 +134,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
                         await SiteClient.ReportLeaderAsync(config.SiteUrl, config.SiteToken, "primary", true, ct).ConfigureAwait(false);
                         leaderClaimed = true;
                     }
-                    catch (OperationCanceledException) { return; }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
                     catch (Exception) { }
                 }
             }
@@ -142,7 +142,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
             {
                 leaderClaimed = false;
                 try { await SiteClient.ReportLeaderAsync(config.SiteUrl, config.SiteToken, "primary", false, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
                 catch (Exception) { }
             }
 
@@ -354,7 +354,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
                 MusicError = null;
                 LastSiteOk = DateTimeOffset.Now;
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
             {
                 MusicError = SiteClient.Reason(ex);
@@ -468,7 +468,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
             }
             NotifyChanged();
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             WatchingError = SiteClient.Reason(ex);
@@ -637,7 +637,7 @@ public sealed partial class PresenceEngine : IAsyncDisposable
             }
             NotifyChanged();
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             string msg = SiteClient.Reason(ex);

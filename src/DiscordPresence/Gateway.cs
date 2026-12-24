@@ -194,7 +194,7 @@ public sealed class Gateway : IAsyncDisposable
             {
                 if (!stopped)
                 {
-                    if (wasReady) retryDelay = TimeSpan.FromSeconds(5);
+                    if (wasReady || Ready) retryDelay = TimeSpan.FromSeconds(5);
                     Log.Write($"Discord bot: {ex.Message}, reconnecting in {(int)retryDelay.TotalSeconds} s");
                     SetState(false, BotUsername, GuildCount, ex.Message);
                 }
